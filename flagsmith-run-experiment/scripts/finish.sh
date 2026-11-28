@@ -44,7 +44,7 @@ fi
 if [ "$DECISION" = "disable" ]; then
   note "Check: flag enabled = $(fs flag get "$FLAG" --jq '.enabled')"
 else
-    # Flag changes can take a few seconds to reach visitors (background task processor),
+  # Flag changes can take a few seconds to reach visitors (background task processor),
   # so re-check for up to ~30s before reporting a mismatch.
   for _ in 1 2 3 4 5 6; do
     SPLIT="$(sample_split "$FLAG" 20)"
@@ -71,6 +71,7 @@ REPORT="EXPERIMENT_REPORT-$FLAG.md"
   fi
   echo "| Decision rule (fixed at setup) | roll out at ≥$(awk -v w="$WIN" 'BEGIN{print w*100}')% chance to win on the primary metric, unless a guardrail is ≥$(awk -v g="$GUARD" 'BEGIN{print g*100}')% likely worse |"
   echo "| Started | ${STARTED_AT:-?}, approved for ${START_APPROVED_FOR:-?} |"
+  [ -n "${PROTECTED_AT:-}" ] && echo "| Protected | $PROTECTED_AT: enrolment set to 0% after an early guardrail alarm${RESUMED_AT:+ (resumed $RESUMED_AT)} |"
   echo "| Finished | $NOW, approved for $ENV_NAME |"
   echo
   echo "## Final results"
@@ -85,7 +86,7 @@ REPORT="EXPERIMENT_REPORT-$FLAG.md"
   echo "- **Human chose:** \`$DECISION\` ($WHAT)"
   case "$RECOMMENDED" in
     "ROLL OUT $DECISION."*) echo "- Matches the rule's recommendation.";;
-    "KEEP CONTROL."*) [ "$DECISION" = control ] && echo "- Matches the rule's recommendation." || echo "- ⚠ Differs from the rule's recommendation.";;
+    "KEEP CONTROL."*|"PROTECT USERS."*) [ "$DECISION" = control ] && echo "- Matches the rule's recommendation." || echo "- ⚠ Differs from the rule's recommendation.";;
     *) echo "- ⚠ Differs from the rule's recommendation (the human overrode it).";;
   esac
   echo "- **Check after rollout:** ${SPLIT:-flag enabled = $(fs flag get "$FLAG" --jq '.enabled' 2>/dev/null || echo '?')}"

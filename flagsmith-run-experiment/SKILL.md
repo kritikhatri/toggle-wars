@@ -1,22 +1,22 @@
 ---
 name: flagsmith-run-experiment
-description: Runs a complete A/B test with Flagsmith Experimentation through the Flagsmith CLI. Plans how many visitors the test needs, creates the multivariate flag, keyed variants, metrics and experiment, wires the SDK code, verifies the wiring, starts the test after human approval, reads results against a decision rule fixed in advance, rolls the winner out to everyone after approval with a recorded undo, and writes an experiment report. Use when the user wants to A/B test, experiment on, or "prove" a change with Flagsmith, check how a running Flagsmith experiment is doing, or roll out an experiment's winner.
+description: Runs a complete A/B test with Flagsmith Experimentation through the Flagsmith CLI. Plans how many visitors the test needs, creates the multivariate flag, keyed variants, metrics and experiment, wires the SDK code, verifies the wiring, starts the test after human approval, watches for early harm, reads results against a decision rule fixed in advance, rolls the winner out to everyone after approval with a recorded undo, and writes an experiment report. Use when the user wants to A/B test, experiment on, or "prove" a change with Flagsmith, check how a running Flagsmith experiment is doing, or roll out an experiment's winner.
 license: BSD-3-Clause
-compatibility: Needs bash and the Flagsmith CLI v2+ (brew install Flagsmith/tap/flagsmith), logged in (flagsmith login) or FLAGSMITH_API_KEY set, and a directory bound with flagsmith init. Works with Flagsmith Cloud and self-hosted Flagsmith with Experimentation enabled.
+compatibility: Needs bash and the Flagsmith CLI v2+ (brew install Flagsmith/tap/flagsmith), logged in (flagsmith login) or FLAGSMITH_API_KEY set, and a directory bound with flagsmith init. Works with Flagsmith Cloud and self-hosted Flagsmith 2.295+ with Experimentation enabled.
 metadata:
   author: kritikhatri
-  version: "1.0"
+  version: "1.1"
 ---
 
 # Run a Flagsmith experiment, end to end
 
-The job: **question → sample-size plan → test set up → code wired → approved start → results → approved rollout → report → cleanup.**
+The job: **question → sample-size plan → test set up → code wired → approved start → results (and early-harm watch) → approved rollout → report → cleanup.**
 Each step is a script in `scripts/`. The scripts print a few lines each and keep the IDs in `.flagsmith/experiments/<flag>.env`, so you never need to fetch or read raw API JSON. An experiment runs for days, so expect to resume this job in a later session. The state file is how you pick up where you left off.
 
 ## Rules
 
-- **Two changes need the user's explicit "yes" in this conversation**: starting the test and finishing it. Those scripts refuse to act without `--confirm "<environment name>"`. Never pass `--confirm` on your own initiative, and never guess the environment name. The script prints it.
-- **The decision rule is fixed at setup** (default: roll out at ≥95% chance to win on the primary metric, unless a guardrail metric is ≥90% likely worse). Don't change it after results arrive, and don't declare a winner the script doesn't recommend.
+- **Three changes need the user's explicit "yes" in this conversation**: starting the test, protecting users (pausing it), and finishing it. Those scripts refuse to act without `--confirm "<environment name>"`. Never pass `--confirm` on your own initiative, and never guess the environment name. The script prints it.
+- **The decision rule is fixed at setup** (default: roll out at ≥95% chance to win on the primary metric, unless a guardrail metric is ≥90% likely worse). Don't change it after results arrive, and don't declare a winner the script doesn't recommend. A **TRADE-OFF** is always the user's call, never yours.
 - Run the scripts from the repo root (where `flagsmith.json` lives). Check the environment with `flagsmith config --jq .environment.name`. If it's a production environment, say so when you ask for approval.
 - Never print or commit API keys. Don't edit the flag in Flagsmith while the experiment runs: starting locks its values.
 - If a script prints `✗`, stop and fix that before moving on. [references/troubleshooting.md](references/troubleshooting.md) lists the known failures.
@@ -36,7 +36,7 @@ Get these from the user, proposing sensible defaults from the codebase:
 scripts/setup.sh --flag <flag> --variant <key> --metric <primary_event> [--metric <guardrail_event>] \
   --hypothesis "<one sentence>" --baseline <rate> --min-lift <lift> --daily-visitors <n> --dry-run
 ```
-The dry run prints the plan, including **how many visitors and days the test needs**. If that's longer than the user can wait, say so now and suggest a bigger lift or more traffic. Show the plan to the user, then run it again without `--dry-run`. Re-running is safe: existing flags, variants, metrics and experiments are reused. If it reports no warehouse: on Flagsmith Cloud, the user enables the managed warehouse in the dashboard. On self-hosted, re-run with `--create-warehouse`.
+The dry run prints the plan, including **how many visitors and days the test needs**. If that's longer than the user can wait, say so now and suggest a bigger lift or more traffic. Show the plan to the user, then run it again without `--dry-run`. Re-running is safe: existing flags, variants, metrics and experiments are reused, and a previous experiment's state file is archived automatically. If it reports no warehouse: on Flagsmith Cloud, the user enables the managed warehouse in the dashboard. On self-hosted, re-run with `--create-warehouse`.
 
 ## 3. Wire the code
 
@@ -70,6 +70,7 @@ It prints one line per metric and a `DECISION:` line. Relay them in plain words.
 - **ROLL OUT <variant>** or **KEEP CONTROL**: go to step 6.
 - **TRADE-OFF**: present both sides. The user chooses, or keeps the test running.
 - **STOP**: the traffic split is broken. Investigate identity handling or caching before trusting anything.
+- **PROTECT USERS**: before the planned sample size, a guardrail is already ≥99% likely worse. Tell the user what's being harmed and ask whether to stop exposing people to it. If yes: run `scripts/protect.sh <flag>` without `--confirm`, show the approval line, then `scripts/protect.sh <flag> --confirm "<environment name>"`. It sets enrolment to 0% (everyone gets control) and pauses the test, keeping the data. Undo: `--resume`. Then decide with the user whether to finish with control or fix and resume.
 
 Results refresh at most every 5 minutes. The script says when the next refresh is possible, so don't loop on it.
 
@@ -79,7 +80,7 @@ Run `scripts/finish.sh <flag> --decision <variant-key|control|disable>` without 
 ```bash
 scripts/finish.sh <flag> --decision <choice> --confirm "<environment name>"
 ```
-This completes the experiment through Flagsmith (no redeploy), saves the flag's previous state, checks that sample visitors now get the chosen value, prints the **undo** command, and writes **`EXPERIMENT_REPORT-<flag>.md`**: hypothesis, plan, rule, final numbers, decision, approvals and undo. Give the user the undo command and the report path.
+This completes the experiment through Flagsmith (no redeploy), saves the flag's previous state, checks that sample visitors now get the chosen value, prints the **undo** command, and writes **`EXPERIMENT_REPORT-<flag>.md`**: hypothesis, plan, rule, final numbers, decision, approvals and undo. Give the user the undo command and the report path. If it reports that Flagsmith ignored the rollout decision, the Flagsmith version is too old: tell the user to upgrade.
 
 ## 7. Clean up (offer, don't force)
 
@@ -88,4 +89,4 @@ The losing code path is now dead. Offer a follow-up change that removes it and r
 
 ## Resuming later
 
-`.flagsmith/experiments/` holds one state file per flag. Run `ls .flagsmith/experiments/` and go to the step that matches the experiment's status (`created` → 3/4, `running` → 5, `completed` → 7).
+`.flagsmith/experiments/` holds one state file per flag. Run `ls .flagsmith/experiments/` and go to the step that matches the experiment's status (`created` → 3/4, `running` → 5, `paused` → 5 (protected: decide whether to finish or resume), `completed` → 7).

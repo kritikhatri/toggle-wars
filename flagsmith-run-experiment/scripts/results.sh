@@ -25,7 +25,7 @@ VARS="["; for p in ${VARIANTS//,/ }; do VARS="$VARS\"${p%%=*}\","; done; VARS="$
 read -r -d '' PROG <<JQ || true
 def p1: (. * 1000 | round) / 10 | tostring;
 def sgn: (if . >= 0 then "+" else "" end) + (. | p1) + "%";
-$META as \$meta | $VARS as \$vars | $WIN as \$win | $GUARD as \$guard | ${SHARE:-50} as \$share |
+"$FLAG" as \$flag | $META as \$meta | $VARS as \$vars | $WIN as \$win | $GUARD as \$guard | ${SHARE:-50} as \$share | ${PLAN_N:-0} as \$plan |
 if (.results.payload // null) == null then "No results yet: no visitors have been exposed, or the first computation is still running."
 else .results as \$r | \$r.payload as \$p |
   [ \$p.metrics[] | . as \$m | (\$meta[\$m.metric_id|tostring] // {name: "metric \(\$m.metric_id)", role: "guardrail"}) as \$i |
@@ -47,8 +47,10 @@ else .results as \$r | \$r.payload as \$p |
   ( (\$vars | map(. as \$k | {k: \$k, ctw: (\$prim.inf[\$k].chance_to_win // null)})) as \$c |
     if \$srm_bad == true then
       "DECISION: STOP. Traffic is not split as configured, so results can't be trusted. Check caching or identity handling before deciding anything."
-    elif any(\$c[]; .ctw == null) then
-      "DECISION: KEEP RUNNING. Not enough data yet (Flagsmith needs ≥50 visitors and ≥5 conversions per version)."
+        elif (\$plan > 0) and (([\$prim.v[]?.n] | min // 0) < \$plan) and
+         ([ \$ms[] | select(.role=="guardrail") | . as \$g | \$vars[] | select((\$g.inf[.].chance_to_win // 1) <= 0.01) ] | length > 0) then
+      ([ \$ms[] | select(.role=="guardrail") | . as \$g | \$vars[] | select((\$g.inf[.].chance_to_win // 1) <= 0.01) | "\(.) on \(\$g.name)" ] | unique | join(", ")) as \$harm |
+      "DECISION: PROTECT USERS. \(\$harm) is ≥99% likely worse after only \([\$prim.v[]?.n] | min) of the ~\(\$plan) planned visitors per version. Ask the user whether to stop exposing people to it: scripts/protect.sh \(\$flag)."
     else (\$c | max_by(.ctw)) as \$b |
       [ \$ms[] | select(.role=="guardrail") | select((.inf[\$b.k].chance_to_win // 1) <= (1 - \$guard)) | .name ] as \$hurt |
       if \$b.ctw >= \$win and (\$hurt | length) == 0 then

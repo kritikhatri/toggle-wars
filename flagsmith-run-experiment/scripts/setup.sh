@@ -151,6 +151,12 @@ else
 fi
 [ $DRY -eq 1 ] && exit 0
 
+# A new experiment (or another environment) starts a fresh state file; keep the old one.
+OLD="$(state_file "$FLAG")"
+if [ -f "$OLD" ] && ! grep -q "^EXPERIMENT_ID=$EXP_ID$" "$OLD" 2>/dev/null; then
+  mv "$OLD" "${OLD%.env}.$(date -u +%Y%m%d%H%M%S).env"
+  note "Archived the previous state file for $FLAG (older experiment or another environment)."
+fi
 save_state "$FLAG" <<EOF
 STATE_ENV_KEY=$ENV_KEY
 STATE_ENV_NAME="$ENV_NAME"
@@ -163,6 +169,7 @@ METRICS=$MET_SPEC
 WIN=$WIN
 GUARD=$GUARD
 SHARE=$SHARE
+TRAFFIC=$TRAFFIC
 HYPOTHESIS="$(printf %s "$HYP" | tr -d '"$`\\')"
 BASELINE=$BASE
 MIN_LIFT=$LIFT
