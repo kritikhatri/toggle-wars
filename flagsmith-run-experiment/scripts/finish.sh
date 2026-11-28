@@ -33,12 +33,26 @@ RECOMMENDED="$(printf '%s\n' "$FINAL" | sed -n 's/^DECISION: //p' | head -1)"
 SNAP="$(fs flag get "$FLAG" --jq '"enabled=\(.enabled) value=\(.value) weights=" + ([.variants[]? | "\(.key)=\(.weight)"] | join(","))')" || SNAP="unavailable"
 printf '%s\n' "BEFORE_FINISH=\"$SNAP\"" "DECISION=$DECISION" "FINISHED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ)" | save_state "$FLAG"
 
-printf '%s' "$BODY" | fs api "$EP/experiments/$EXPERIMENT_ID/complete/" -X POST --input - >/dev/null || die "Could not complete: $(fs_error) $(fs_body)"
+APPLIED="$(printf '%s' "$BODY" | fs api "$EP/experiments/$EXPERIMENT_ID/complete/" -X POST --input - --jq '.rollout_decision // "none"')" || die "Could not complete: $(fs_error) $(fs_body)"
 note "✓ experiment #$EXPERIMENT_ID completed: $WHAT"
+if [ "$APPLIED" = "none" ]; then
+  # Flagsmith older than ~2.295 completes the experiment but ignores the rollout
+  # decision and leaves the experiment's split override serving traffic.
+  note "✗ This Flagsmith ($(fs api version/ --jq '.image_tag // "unknown"' 2>/dev/null || echo unknown)) ignored the rollout decision: visitors are still split."
+  note "  Upgrade Flagsmith (docker compose pull && docker compose up -d), or apply the choice in the dashboard: remove the experiment's segment override on '$FLAG', then set the flag's value or weights."
+fi
 if [ "$DECISION" = "disable" ]; then
   note "Check: flag enabled = $(fs flag get "$FLAG" --jq '.enabled')"
 else
-  SPLIT="$(sample_split "$FLAG" 20)"; note "Check (20 sample visitors): $SPLIT"
+    # Flag changes can take a few seconds to reach visitors (background task processor),
+  # so re-check for up to ~30s before reporting a mismatch.
+  for _ in 1 2 3 4 5 6; do
+    SPLIT="$(sample_split "$FLAG" 20)"
+    case "$SPLIT" in "$EXPECT=20"|"value:$CONTROL=20") break;; esac
+    [ "$APPLIED" = "none" ] && break
+    sleep 5
+  done
+  note "Check (20 sample visitors): $SPLIT"
   case "$SPLIT" in "$EXPECT=20"|"value:$CONTROL=20") note "✓ every sample visitor gets '$EXPECT'";; *) note "✗ expected all '$EXPECT'. Investigate before telling the user it's done.";; esac
 fi
 NOW="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
