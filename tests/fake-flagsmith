@@ -1,0 +1,280 @@
+#!/usr/bin/env python3
+"""A small stand-in for the Flagsmith CLI (v2), used by tests/run.sh.
+
+It keeps a fake Flagsmith in a JSON file ($FAKE_DB) and answers the commands the
+skill's scripts use: config, api, feature get/create/variant add, flag get, eval.
+--jq is applied with the real `jq` binary. Errors go to stderr as "Error: ..." with
+exit code 1, like the real CLI.
+
+Knobs (environment variables):
+  FAKE_DB          path of the state file (required)
+  FAKE_RESULTS     JSON file served as the experiment's results payload
+  FAKE_THROTTLE=1  results refresh answers 429 "Expected available in 120 seconds"
+  FAKE_OLD=1       behave like Flagsmith < 2.295: complete ignores the rollout decision
+"""
+import hashlib
+import json
+import os
+import re
+import subprocess
+import sys
+
+DB = os.environ["FAKE_DB"]
+
+
+def load():
+    if os.path.exists(DB):
+        with open(DB) as f:
+            return json.load(f)
+    return {
+        "env": {"key": "TESTENVKEY", "name": "Staging", "id": 1},
+        "project": {"id": 7, "name": "FitCheck"},
+        "warehouses": [],
+        "features": {},
+        "metrics": [],
+        "experiments": [],
+        "next_id": 1,
+    }
+
+
+def save(db):
+    with open(DB, "w") as f:
+        json.dump(db, f)
+
+
+def new_id(db):
+    db["next_id"] += 1
+    return db["next_id"]
+
+
+def fail(msg, body=None):
+    if body is not None:
+        sys.stderr.write(json.dumps(body) + "\n")
+    sys.stderr.write("Error: " + msg + "\n")
+    sys.exit(1)
+
+
+def emit(obj, jq):
+    if jq is None:
+        sys.stdout.write(obj if isinstance(obj, str) else json.dumps(obj))
+        return
+    p = subprocess.run(["jq", "-r", "-c", jq], input=json.dumps(obj), text=True, capture_output=True)
+    if p.returncode != 0:
+        fail("jq: " + p.stderr.strip())
+    sys.stdout.write(p.stdout.rstrip("\n"))
+
+
+def bucket(identity, flag):
+    return int(hashlib.md5((flag + ":" + identity).encode()).hexdigest(), 16) % 100
+
+
+def serve(db, name, identity):
+    """Which variant key an identity gets right now."""
+    f = db["features"][name]
+    running = [e for e in db["experiments"] if e["feature"] == f["id"] and e["status"] in ("running", "paused")]
+    if running and running[0]["rollout"] > 0 and running[0]["status"] == "running":
+        e = running[0]
+        if bucket(identity, "enrol" + name) < e["rollout"]:
+            b, acc = bucket(identity, name), 0
+            for v in f["variants"]:
+                acc += e["shares"].get(str(v["id"]), 0)
+                if b < acc:
+                    return v["key"], v["value"]
+            return "control", f["default"]
+    if old_split_override(db, f):
+        b = bucket(identity, name)
+        return (f["variants"][0]["key"], f["variants"][0]["value"]) if b < 50 else ("control", f["default"])
+    b, acc = bucket(identity, name), 0
+    for v in f["variants"]:
+        acc += v["weight"]
+        if b < acc:
+            return v["key"], v["value"]
+    return "control", f["default"]
+
+
+def old_split_override(db, f):
+    return any(e["feature"] == f["id"] and e.get("leftover_override") for e in db["experiments"])
+
+
+def parse(argv):
+    pos, opts = [], {"jq": None, "X": "GET", "input": None, "weight": [], "identity": None}
+    i = 0
+    while i < len(argv):
+        a = argv[i]
+        if a in ("--jq",):
+            opts["jq"] = argv[i + 1]; i += 2
+        elif a in ("-X", "--method"):
+            opts["X"] = argv[i + 1]; i += 2
+        elif a == "--input":
+            opts["input"] = argv[i + 1]; i += 2
+        elif a in ("--value", "--key", "--description", "--project", "-p", "--environment", "-e", "--type"):
+            opts[a.lstrip("-")] = argv[i + 1]; i += 2
+        elif a == "--weight":
+            opts["weight"].append(argv[i + 1]); i += 2
+        elif a in ("--identity", "-i"):
+            opts["identity"] = argv[i + 1]; i += 2
+        elif a in ("--json", "--enabled", "--yes", "--no-input"):
+            opts[a.lstrip("-")] = True; i += 1
+        else:
+            pos.append(a); i += 1
+    return pos, opts
+
+
+def body(opts):
+    if opts["input"] == "-":
+        return json.loads(sys.stdin.read() or "{}")
+    if opts["input"]:
+        with open(opts["input"]) as f:
+            return json.load(f)
+    return {}
+
+
+def exp_view(db, e):
+    return {"id": e["id"], "feature": {"id": e["feature"]}, "name": e["name"], "status": e["status"],
+            "rollout_decision": e.get("rollout_decision"), "rollout_variant": e.get("rollout_variant")}
+
+
+def api(db, path, opts):
+    if path.rstrip("/") == "version":
+        return {"image_tag": "2.290.0" if os.environ.get("FAKE_OLD") else "2.295.2"}
+    m = re.match(r"api/v1/environments/([^/]+)/(.*)$", path)
+    if not m:
+        fail("GET " + path + " returned 404 Not Found")
+    if m.group(1) != db["env"]["key"]:
+        fail("environment not found")
+    rest, method = m.group(2), opts["X"].upper()
+    rest_np = rest.split("?")[0]
+
+    if rest_np == "warehouse-connections/":
+        if method == "POST":
+            db["warehouses"].append(body(opts)); save(db)
+            return {"id": len(db["warehouses"]), "status": "connected"}
+        return db["warehouses"]
+
+    if rest_np == "experiment-metrics/":
+        if method == "POST":
+            b = body(opts)
+            b["id"] = new_id(db); db["metrics"].append(b); save(db)
+            return b
+        return {"count": len(db["metrics"]), "results": db["metrics"]}
+
+    if rest_np == "experiments/":
+        if method == "POST":
+            b = body(opts)
+            if any(e["feature"] == b["feature"] and e["status"] != "completed" for e in db["experiments"]):
+                fail("POST returned 400", {"detail": "An active experiment already exists for this feature."})
+            r = b["experiment_rollout"]
+            e = {"id": new_id(db), "feature": b["feature"], "name": b["name"], "status": "created",
+                 "rollout": r["rollout_percentage"],
+                 "shares": {str(v["multivariate_feature_option"]): v["percentage_allocation"] for v in r["multivariate_feature_state_values"]}}
+            db["experiments"].append(e); save(db)
+            return exp_view(db, e)
+        return {"count": len(db["experiments"]), "results": [exp_view(db, e) for e in db["experiments"]]}
+
+    m2 = re.match(r"experiments/(\d+)/(.*)$", rest_np)
+    if not m2:
+        fail(method + " " + path + " returned 404 Not Found")
+    e = next((x for x in db["experiments"] if x["id"] == int(m2.group(1))), None)
+    if e is None:
+        fail("experiment not found")
+    action = m2.group(2)
+    if action == "":
+        return exp_view(db, e)
+    if action == "start/":
+        if e["status"] not in ("created", "paused"):
+            fail("POST returned 400", {"detail": "Unable to transition experiment status."})
+        e["status"] = "running"; save(db); return exp_view(db, e)
+    if action == "pause/":
+        if e["status"] != "running":
+            fail("POST returned 400", {"detail": "Unable to transition experiment status."})
+        e["status"] = "paused"; save(db); return exp_view(db, e)
+    if action == "rollout/":
+        if e["status"] == "completed":
+            fail("PATCH returned 400", {"detail": "Cannot change the rollout of a completed experiment."})
+        e["rollout"] = body(opts)["rollout_percentage"]; save(db); return exp_view(db, e)
+    if action == "complete/":
+        b = body(opts)
+        e["status"] = "completed"
+        f = next(x for x in db["features"].values() if x["id"] == e["feature"])
+        if os.environ.get("FAKE_OLD"):
+            e["leftover_override"] = True
+        else:
+            e["rollout_decision"] = b["rollout_decision"]
+            e["rollout_variant"] = b.get("rollout_variant")
+            for v in f["variants"]:
+                v["weight"] = 100 if v["id"] == b.get("rollout_variant") else 0
+            if b["rollout_decision"] == "disable":
+                f["enabled"] = False
+        save(db); return exp_view(db, e)
+    if action == "results/refresh/":
+        if e["status"] == "created":
+            fail("POST returned 400", {"detail": "Cannot refresh results before the experiment starts."})
+        if os.environ.get("FAKE_THROTTLE"):
+            fail("POST returned 429 Too Many Requests",
+                 {"detail": "A refresh was requested recently. Try again later. Expected available in 120 seconds."})
+        e["refreshed"] = e.get("refreshed", 0) + 1; save(db)
+        return ""
+    if action == "results/":
+        path_r = os.environ.get("FAKE_RESULTS")
+        if not path_r or e.get("refreshed", 0) == 0 and not os.environ.get("FAKE_THROTTLE"):
+            return {"results": None}
+        with open(path_r) as f:
+            payload = json.load(f)
+        as_of = "2026-11-28T10:%02d:00Z" % (e.get("refreshed", 0) % 60)
+        return {"results": {"as_of": as_of, "is_final": False, "payload": payload}}
+    fail(method + " " + path + " returned 404 Not Found")
+
+
+def main():
+    db = load()
+    pos, opts = parse(sys.argv[1:])
+    if not pos:
+        fail("no command")
+    cmd = pos[0]
+
+    if cmd == "config":
+        return emit({"environment": {"value": db["env"]["key"], "name": db["env"]["name"]},
+                     "project": {"value": db["project"]["id"], "name": db["project"]["name"]},
+                     "apiUrl": {"value": "http://localhost:8000"}}, opts["jq"])
+
+    if cmd == "api":
+        out = api(db, pos[1], opts)
+        return emit(out, opts["jq"]) if out != "" else None
+
+    if cmd == "feature" and pos[1] == "get":
+        f = db["features"].get(pos[2])
+        if not f:
+            fail('feature "%s" not found in project %d' % (pos[2], db["project"]["id"]))
+        return emit({"id": f["id"], "name": pos[2], "default_value": f["default"], "enabled": f["enabled"],
+                     "variants": [{"id": v["id"], "key": v["key"], "value": v["value"], "weight": v["weight"]} for v in f["variants"]]},
+                    opts["jq"])
+
+    if cmd == "feature" and pos[1] == "create":
+        if pos[2] in db["features"]:
+            fail("feature already exists")
+        f = {"id": new_id(db), "default": opts.get("value", ""), "enabled": bool(opts.get("enabled")), "variants": []}
+        db["features"][pos[2]] = f; save(db)
+        return emit({"id": f["id"], "name": pos[2]}, opts["jq"])
+
+    if cmd == "feature" and pos[1] == "variant" and pos[2] == "add":
+        f = db["features"].get(pos[3]) or fail("feature not found")
+        f["variants"].append({"id": new_id(db), "key": opts.get("key"), "value": opts.get("value"),
+                              "weight": float(opts["weight"][0]) if opts["weight"] else 0})
+        save(db)
+        return emit("✓ Added variant", None)
+
+    if cmd == "flag" and pos[1] == "get":
+        f = db["features"].get(pos[2]) or fail("feature not found")
+        return emit({"feature": pos[2], "enabled": f["enabled"], "value": f["default"],
+                     "variants": [{"key": v["key"], "weight": v["weight"]} for v in f["variants"]]}, opts["jq"])
+
+    if cmd in ("eval", "evaluate"):
+        f = db["features"].get(pos[1]) or fail("feature not found")
+        key, value = serve(db, pos[1], opts["identity"] or "anon")
+        return emit({"name": pos[1], "enabled": f["enabled"], "value": value, "variant": key}, opts["jq"])
+
+    fail("fake-flagsmith: unsupported command " + " ".join(sys.argv[1:]))
+
+
+if __name__ == "__main__":
+    main()

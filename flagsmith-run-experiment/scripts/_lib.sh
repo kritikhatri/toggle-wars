@@ -26,6 +26,8 @@ fs_error() { sed -n '1p' "$FS_ERR" | sed 's/^Error: //'; }
 fs_body()  { { cat "$FS_ERR.body"; grep -v "^Error:\|^Think this\|^Run \`" "$FS_ERR"; } 2>/dev/null | tr -d "\n" || true; }
 
 # Environment bound by flagsmith.json / -e / FLAGSMITH_ENVIRONMENT.
+# (ENV_*, PROJECT_ID, API_URL and EP are used by the scripts that source this file.)
+# shellcheck disable=SC2034
 load_env() {
   ENV_KEY="$(fs config --jq '.environment.value // empty')" || die "Could not read CLI config: $(fs_error)"
   [ -n "$ENV_KEY" ] || die "No environment bound. Run: flagsmith init --project <project> --environment <env key>"

@@ -17,8 +17,8 @@ bad() { echo "✗ $*"; FAIL=1; }
 # Flag read through an experiment-aware call (records the exposure). Accepts the
 # literal name or a constant holding it (e.g. const FLAG = 'first_screen').
 CALLS="getExperimentFlag|useExperiment|get_experiment_flag|GetExperimentFlag|trackExposureEvent|track_exposure_event"
-CONSTS="$({ grep -rhoE "${EXCL[@]}" "${INCL[@]}" "[A-Za-z_][A-Za-z0-9_]*[[:space:]]*[:=][[:space:]]*['\"]$FLAG['\"]" "$DIR" 2>/dev/null || true; } | sed -E 's/[[:space:]]*[:=].*//' | sort -u | paste -sd'|' -)"
-ARG="['\"]$FLAG['\"]"; [ -n "$CONSTS" ] && ARG="($ARG|($CONSTS)[^A-Za-z0-9_])"
+CONSTS="$({ grep -rhoE "${EXCL[@]}" "${INCL[@]}" "[A-Za-z_][A-Za-z0-9_]*[[:space:]]*[:=][[:space:]]*['\"]${FLAG}['\"]" "$DIR" 2>/dev/null || true; } | sed -E 's/[[:space:]]*[:=].*//' | sort -u | paste -sd'|' -)"
+ARG="['\"]${FLAG}['\"]"; [ -n "$CONSTS" ] && ARG="($ARG|($CONSTS)[^A-Za-z0-9_])"
 EXPO="$({ grep -rnE "${EXCL[@]}" "${INCL[@]}" "($CALLS)\([[:space:]]*$ARG" "$DIR" 2>/dev/null || true; } | head -2 | cut -d: -f1,2 | paste -sd, -)"
 if [ -n "$EXPO" ]; then ok "exposure: $FLAG read via an experiment call ($EXPO)"
 elif [ -n "$(hits "$FLAG")" ]; then bad "exposure: $FLAG is referenced in $(hits "$FLAG") but never read via getExperimentFlag/useExperiment, so no exposures are recorded"
@@ -31,10 +31,10 @@ else bad "events: no enableEvents/enable_events found; the SDK will drop every e
 # Every metric event is tracked with the exact, case-sensitive name.
 for m in ${METRICS//,/ }; do
   ev="$(echo "$m" | cut -d: -f2)"
-  where="$({ grep -rlE "${EXCL[@]}" "${INCL[@]}" "['\"\`]$ev['\"\`]" "$DIR" 2>/dev/null || true; } | head -2 | paste -sd, -)"
+  where="$({ grep -rlE "${EXCL[@]}" "${INCL[@]}" "['\"\`]${ev}['\"\`]" "$DIR" 2>/dev/null || true; } | head -2 | paste -sd, -)"
   if [ -n "$where" ]; then ok "metric event '$ev' tracked ($where)"
   else
-    near="$({ grep -rhoiE "${EXCL[@]}" "${INCL[@]}" "['\"]$ev['\"]" "$DIR" 2>/dev/null || true; } | head -1)"
+    near="$({ grep -rhoiE "${EXCL[@]}" "${INCL[@]}" "['\"]${ev}['\"]" "$DIR" 2>/dev/null || true; } | head -1)"
     [ -n "$near" ] && bad "metric event '$ev' not found, but $near is: names are case-sensitive" || bad "metric event '$ev' is never tracked"
   fi
 done

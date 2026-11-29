@@ -1,0 +1,32 @@
+name: test
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  skill:
+    name: Skill tests (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]   # macOS runs the old bash 3.2 that Macs ship with
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tools
+        run: |
+          bash --version | head -1
+          jq --version
+          python3 --version
+      - name: Agent Skills spec check
+        run: python3 tests/validate_skill.py flagsmith-run-experiment
+      - name: Offline tests (fake Flagsmith CLI)
+        run: bash tests/run.sh
+
+  lint:
+    name: ShellCheck
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: shellcheck -S warning -x flagsmith-run-experiment/scripts/*.sh tests/run.sh
