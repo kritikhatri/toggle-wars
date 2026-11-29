@@ -7,7 +7,8 @@ An [Agent Skill](https://agentskills.io/specification) that takes a coding agent
 Built for **Toggle Wars** (WeMakeDevs × Flagsmith), Track 04: Flagsmith Agent Skills.
 It implements the track's idea *"Prove it works: set up an experiment and roll the winner out to everyone"*, and adds "Put out the fire" on top.
 
-**Demo video:** _add link_
+**Demo video:** 
+https://youtu.be/pku3IA2kcCo
 
 ## The problem
 

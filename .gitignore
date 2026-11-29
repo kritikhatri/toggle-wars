@@ -4,3 +4,4 @@ dist/
 .flagsmith/
 flagsmith.json
 .DS_Store
+.claude/
