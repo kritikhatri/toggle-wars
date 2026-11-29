@@ -9,7 +9,17 @@ It implements the track's idea *"Prove it works: set up an experiment and roll t
 
 **Demo video:** 
 https://youtu.be/pku3IA2kcCo
+### What to watch in the demo (no audio)
 
+| Time | What happens |
+|---|---|
+| 0:00 | Title |
+| 0:04 | Copilot loads the skill, plans the sample size (792 per version, ~5 days), creates the flag, keyed variants and metrics, runs the offline wiring check, then **stops for approval** before starting |
+| 2:29 | The simulator sends traffic, and visitors are enrolled and split. Copilot checks the results and says **KEEP RUNNING** instead of calling it early |
+| 3:24 | Final check: `look_saved` 14.6% → 37.1% (+154%, 99.6% chance to win), guardrail `look_built` shows no harm. After approval, Copilot completes the experiment, verifies the rollout (20/20), gives the undo command and writes the report |
+| 4:23 | Summary |
+
+Found while building this: [Flagsmith CLI issue #129](https://github.com/Flagsmith/flagsmith-cli/issues/129), where the npm wrapper exits 0 on errors. The skill works around it.
 ## The problem
 
 A coding agent can create a feature flag in one command. Running an experiment **correctly** is much harder, and most mistakes are silent: nothing crashes, the data is just wrong.
